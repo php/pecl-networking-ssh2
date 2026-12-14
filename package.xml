@@ -61,6 +61,7 @@
                 <file role="test" name="ssh2_auth.phpt"/>
                 <file role="test" name="ssh2_auth_pubkey.phpt"/>
                 <file role="test" name="ssh2_auth_pubkey_file.phpt"/>
+                <file role="test" name="ssh2_channel_session_timeout.phpt"/>
                 <file role="test" name="ssh2_channel_stream_semantics.phpt"/>
                 <file role="test" name="ssh2_close_timeout.phpt"/>
                 <file role="test" name="ssh2_connect.phpt"/>
