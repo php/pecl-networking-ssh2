@@ -497,6 +497,8 @@ static int php_ssh2_sftp_rename(php_stream_wrapper *wrapper, const char *url_fro
 	LIBSSH2_SFTP *sftp = NULL;
 	zend_resource *rsrc = NULL, *sftp_rsrc = NULL;
 	php_url *resource, *resource_to;
+	zend_long resource_id;
+	zend_bool same_session = 1;
 	int result;
 
 	if (strncmp(url_from, "ssh2.sftp://", sizeof("ssh2.sftp://") - 1) ||
@@ -504,16 +506,13 @@ static int php_ssh2_sftp_rename(php_stream_wrapper *wrapper, const char *url_fro
 		return 0;
 	}
 
-	resource_to = php_url_parse(url_to);
-	if (!resource_to || !resource_to->path) {
-		if (resource_to) {
-			php_url_free(resource_to);
-		}
+	resource_to = php_ssh2_parse_url(url_to);
+	if (!resource_to) {
 		return 0;
 	}
 
 	resource = php_ssh2_fopen_wrapper_parse_path(url_from, "sftp", context, &session, &rsrc, &sftp, &sftp_rsrc);
-	if (!resource || !session || !sftp || !resource->path) {
+	if (!resource || !session || !rsrc || !sftp || !resource->path) {
 		if (resource) {
 			php_url_free(resource);
 		}
@@ -521,10 +520,37 @@ static int php_ssh2_sftp_rename(php_stream_wrapper *wrapper, const char *url_fro
 		return 0;
 	}
 
-	result = libssh2_sftp_rename(sftp, SSH2_URL_STR(resource->path), SSH2_URL_STR(resource_to->path));
+	/*
+	 * The rename always runs on the source's session, so the destination must not name another endpoint.
+	 * A resource ID destination must name the source's SSH session or an SFTP handle on it.
+	 * A host name destination must match the source's host name and port when the source is not a resource ID.
+	 */
+	if (resource_to->host) {
+		if (is_numeric_string(SSH2_URL_STR(resource_to->host), SSH2_URL_LEN(resource_to->host), &resource_id, NULL, 0) == IS_LONG) {
+			if (resource_id != rsrc->handle) {
+				zval *zresource = resource_id >= 0 ? zend_hash_index_find(&EG(regular_list), (zend_ulong)resource_id) : NULL;
+				php_ssh2_sftp_data *sftp_data = zresource ? (php_ssh2_sftp_data *)zend_fetch_resource(Z_RES_P(zresource), NULL, le_ssh2_sftp) : NULL;
+				same_session = sftp_data && sftp_data->session_rsrc == rsrc;
+			}
+		} else if (resource->host &&
+			is_numeric_string(SSH2_URL_STR(resource->host), SSH2_URL_LEN(resource->host), &resource_id, NULL, 0) != IS_LONG) {
+			same_session = zend_string_equals_ci(resource->host, resource_to->host) &&
+				(resource_to->port ? resource_to->port : PHP_SSH2_DEFAULT_PORT) == (resource->port ? resource->port : PHP_SSH2_DEFAULT_PORT);
+		}
+	}
+
+	if (same_session) {
+		result = libssh2_sftp_rename(sftp, SSH2_URL_STR(resource->path), SSH2_URL_STR(resource_to->path));
+	} else {
+		result = -1;
+	}
 	php_url_free(resource);
 	php_url_free(resource_to);
 	zend_list_delete(sftp_rsrc);
+
+	if (!same_session) {
+		php_error_docref(NULL, E_WARNING, "Cannot rename to a different SSH connection");
+	}
 
 	/* libssh2 uses 0 for success and the streams API uses 0 for failure, so invert */
 	return (result == 0) ? -1 : 0;
