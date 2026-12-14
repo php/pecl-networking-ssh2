@@ -1,5 +1,5 @@
 --TEST--
-ssh2_scp_recv() and ssh2_scp_send() handle early remote exit and timeouts
+ssh2_scp_recv() and ssh2_scp_send() handle early remote exit, errors, and timeouts
 --SKIPIF--
 <?php
 if (!extension_loaded('ssh2')) {
@@ -56,6 +56,15 @@ try {
 #!/bin/sh
 printf 'startup warning\n' >&2
 case "${SSH_ORIGINAL_COMMAND:-}" in
+    'scp -pf '*changed*)
+        dd bs=1 count=1 of=/dev/null 2>/dev/null
+        printf 'T0 0 0 0\n'
+        dd bs=1 count=1 of=/dev/null 2>/dev/null
+        printf 'C0644 10 changed.txt\n'
+        dd bs=1 count=1 of=/dev/null 2>/dev/null
+        printf '0123456789'
+        printf '\001scp: /changed.txt: Broken pipe\n'
+        ;;
     'scp -pf '*)
         dd bs=1 count=1 of=/dev/null 2>/dev/null
         printf 'T0 0 0 0\n'
@@ -64,6 +73,19 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
         dd bs=1 count=1 of=/dev/null 2>/dev/null
         printf 'read warning\n' >&2
         printf 'abc'
+        ;;
+    'scp -pt '*full*)
+        printf '\0'
+        IFS= read -r _
+        printf '\0'
+        IFS= read -r _
+        printf '\0'
+        dd bs=1 count=10 of=/dev/null 2>/dev/null
+        if [ "$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "00" ]; then
+            printf '\001scp: /full.bin: No space left on device\n'
+        else
+            printf '\001missing trailing status byte\n'
+        fi
         ;;
     'scp -pt '*stall*)
         printf '\0'
@@ -151,6 +173,13 @@ SH;
     var_dump(ssh2_scp_recv($session, '/truncated.txt', $receivedFile));
     var_dump(file_get_contents($receivedFile));
 
+    $changedFile = "{$dir}/changed.txt";
+    var_dump(ssh2_scp_recv($session, '/changed.txt', $changedFile));
+
+    $smallFile = "{$dir}/small.bin";
+    file_put_contents($smallFile, '0123456789');
+    var_dump(ssh2_scp_send($session, $smallFile, '/full.bin'));
+
     // Larger than OpenSSH's 2 MiB channel window so the write must wait for window space
     $uploadFile = "{$dir}/upload.bin";
     file_put_contents($uploadFile, str_repeat('a', 4 * 1024 * 1024));
@@ -176,6 +205,12 @@ SH;
 Warning: ssh2_scp_recv(): Error reading from remote file in %s on line %d
 bool(false)
 string(3) "abc"
+
+Warning: ssh2_scp_recv(): scp: /changed.txt: Broken pipe in %s on line %d
+bool(false)
+
+Warning: ssh2_scp_send(): scp: /full.bin: No space left on device in %s on line %d
+bool(false)
 
 Warning: ssh2_scp_send(): The channel has been closed in %s on line %d
 bool(false)
