@@ -82,9 +82,11 @@
                 <file role="test" name="ssh2_shell_arguments.phpt"/>
                 <file role="test" name="ssh2_shell_exec_environment_iteration.phpt"/>
                 <file role="test" name="ssh2_shell_exec_environment_redaction.phpt"/>
+                <file role="test" name="ssh2_shell_wrapper_terminal.phpt"/>
                 <file role="test" name="ssh2_skip.inc"/>
                 <file role="test" name="ssh2_stream_select.phpt"/>
                 <file role="test" name="ssh2_test.inc"/>
+                <file role="test" name="ssh2_wrapper_terminal_options.phpt"/>
             </dir>
         </dir>
     </contents>
