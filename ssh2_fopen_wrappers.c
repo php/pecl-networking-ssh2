@@ -40,6 +40,33 @@ void *php_ssh2_zval_from_resource_handle(int handle) {
    * channel_stream_ops *
    ********************** */
 
+/* Exec and shell channels send the exit status after EOF, just before closing,
+ * so wait for the close before reporting EOF. */
+static int php_ssh2_channel_wait_closed(php_ssh2_channel_data *abstract, zend_bool may_block)
+{
+	LIBSSH2_SESSION *session;
+	int was_blocking = 0;
+	int rc;
+
+	if (!abstract->wait_for_remote_close) {
+		return 0;
+	}
+
+	if (!may_block) {
+		session = (LIBSSH2_SESSION *)zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
+		was_blocking = libssh2_session_get_blocking(session);
+		if (was_blocking) {
+			libssh2_channel_set_blocking(abstract->channel, 0);
+		}
+	}
+	rc = libssh2_channel_wait_closed(abstract->channel);
+	if (was_blocking) {
+		libssh2_channel_set_blocking(abstract->channel, 1);
+	}
+
+	return rc;
+}
+
 #if PHP_VERSION_ID < 70400
 static size_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf, size_t count)
 #else
@@ -116,12 +143,6 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 
 	readstate = libssh2_channel_read_ex(abstract->channel, abstract->streamid, buf, count);
 
-#ifdef PHP_SSH2_SESSION_TIMEOUT
-	if (abstract->is_blocking) {
-		libssh2_session_set_timeout(session, 0);
-	}
-#endif
-
 	if (readstate == LIBSSH2_ERROR_EAGAIN) {
 		stream->eof = 0;
 		readstate = 0;
@@ -130,9 +151,32 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 #if PHP_VERSION_ID < 70400
 		readstate = 0;
 #endif
+	} else if (readstate == 0) {
+		/* A zero read means this stream has no queued data and the remote end has sent EOF. */
+		int rc = php_ssh2_channel_wait_closed(abstract, abstract->is_blocking);
+
+		if (rc == LIBSSH2_ERROR_EAGAIN) {
+			stream->eof = 0;
+		} else if (rc < 0) {
+			stream->eof = 0;
+#if PHP_VERSION_ID < 70400
+			readstate = 0;
+#else
+			readstate = -1;
+#endif
+		} else {
+			stream->eof = 1;
+		}
 	} else {
-		stream->eof = (readstate == 0 && libssh2_channel_eof(abstract->channel));
+		stream->eof = 0;
 	}
+
+#ifdef PHP_SSH2_SESSION_TIMEOUT
+	if (abstract->is_blocking) {
+		libssh2_session_set_timeout(session, 0);
+	}
+#endif
+
 	return readstate;
 }
 
@@ -248,11 +292,11 @@ static int php_ssh2_channel_stream_set_option(php_stream *stream, int option, in
 
 		case PHP_STREAM_OPTION_CHECK_LIVENESS:
 			if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
-				return stream->eof = 1;
+				stream->eof = 1;
+				return PHP_STREAM_OPTION_RETURN_ERR;
 			}
-
-			return stream->eof = libssh2_channel_eof(abstract->channel);
-			break;
+			stream->eof = libssh2_channel_eof(abstract->channel) && php_ssh2_channel_wait_closed(abstract, 0) != LIBSSH2_ERROR_EAGAIN;
+			return stream->eof ? PHP_STREAM_OPTION_RETURN_ERR : PHP_STREAM_OPTION_RETURN_OK;
 	}
 
 	return -1;
@@ -637,13 +681,7 @@ static php_stream *php_ssh2_shell_open(LIBSSH2_SESSION *session, zend_resource *
 	}
 
 	/* Turn it into a stream */
-	channel_data = emalloc(sizeof(php_ssh2_channel_data));
-	channel_data->channel = channel;
-	channel_data->streamid = 0;
-	channel_data->is_blocking = 0;
-	channel_data->timeout = 0;
-	channel_data->session_rsrc = resource;
-	channel_data->refcount = NULL;
+	channel_data = php_ssh2_channel_data_create(channel, resource, 1);
 
 	stream = php_stream_alloc(&php_ssh2_channel_stream_ops, channel_data, 0, "r+");
 
@@ -909,13 +947,7 @@ static php_stream *php_ssh2_exec_command(LIBSSH2_SESSION *session, zend_resource
 	}
 
 	/* Turn it into a stream */
-	channel_data = emalloc(sizeof(php_ssh2_channel_data));
-	channel_data->channel = channel;
-	channel_data->streamid = 0;
-	channel_data->is_blocking = 0;
-	channel_data->timeout = 0;
-	channel_data->session_rsrc = rsrc;
-	channel_data->refcount = NULL;
+	channel_data = php_ssh2_channel_data_create(channel, rsrc, 1);
 
 	stream = php_stream_alloc(&php_ssh2_channel_stream_ops, channel_data, 0, "r+");
 
@@ -1095,13 +1127,7 @@ static php_stream *php_ssh2_scp_xfer(LIBSSH2_SESSION *session, zend_resource *rs
 	}
 
 	/* Turn it into a stream */
-	channel_data = emalloc(sizeof(php_ssh2_channel_data));
-	channel_data->channel = channel;
-	channel_data->streamid = 0;
-	channel_data->is_blocking = 0;
-	channel_data->timeout = 0;
-	channel_data->session_rsrc = rsrc;
-	channel_data->refcount = NULL;
+	channel_data = php_ssh2_channel_data_create(channel, rsrc, 0);
 
 	stream = php_stream_alloc(&php_ssh2_channel_stream_ops, channel_data, 0, "r");
 
@@ -1359,13 +1385,7 @@ static php_stream *php_ssh2_direct_tcpip(LIBSSH2_SESSION *session, zend_resource
 	}
 
 	/* Turn it into a stream */
-	channel_data = emalloc(sizeof(php_ssh2_channel_data));
-	channel_data->channel = channel;
-	channel_data->streamid = 0;
-	channel_data->is_blocking = 0;
-	channel_data->timeout = 0;
-	channel_data->session_rsrc = rsrc;
-	channel_data->refcount = NULL;
+	channel_data = php_ssh2_channel_data_create(channel, rsrc, 0);
 
 	stream = php_stream_alloc(&php_ssh2_channel_stream_ops, channel_data, 0, "r+");
 

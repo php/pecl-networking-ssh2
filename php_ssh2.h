@@ -125,6 +125,7 @@ typedef struct _php_ssh2_channel_data {
 	unsigned int streamid;
 	char is_blocking;
 	long timeout;
+	zend_bool wait_for_remote_close;
 
 	/* Resource */
 	zend_resource *session_rsrc;
@@ -182,6 +183,21 @@ extern int le_ssh2_sftp;
 static inline zend_bool php_ssh2_session_is_open(zend_resource *session_rsrc)
 {
 	return session_rsrc && session_rsrc->ptr != NULL;
+}
+
+static inline php_ssh2_channel_data *php_ssh2_channel_data_create(LIBSSH2_CHANNEL *channel, zend_resource *session_rsrc, zend_bool wait_for_remote_close)
+{
+	php_ssh2_channel_data *data = emalloc(sizeof(php_ssh2_channel_data));
+
+	data->channel = channel;
+	data->streamid = 0;
+	data->is_blocking = 0;
+	data->timeout = 0;
+	data->wait_for_remote_close = wait_for_remote_close;
+	data->session_rsrc = session_rsrc;
+	data->refcount = NULL;
+
+	return data;
 }
 
 #if PHP_VERSION_ID < 70300
