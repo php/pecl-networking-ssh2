@@ -40,6 +40,22 @@ void *php_ssh2_zval_from_resource_handle(int handle) {
    * channel_stream_ops *
    ********************** */
 
+#ifdef PHP_SSH2_SESSION_TIMEOUT
+static LIBSSH2_SESSION *php_ssh2_channel_apply_timeout(php_ssh2_channel_data *abstract, long *prev_timeout)
+{
+	LIBSSH2_SESSION *session;
+
+	if (abstract->timeout <= 0) {
+		return NULL;
+	}
+
+	session = (LIBSSH2_SESSION *)zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
+	*prev_timeout = libssh2_session_get_timeout(session);
+	libssh2_session_set_timeout(session, abstract->timeout);
+	return session;
+}
+#endif
+
 #if PHP_VERSION_ID < 70400
 static size_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf, size_t count)
 #else
@@ -50,7 +66,8 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 	ssize_t writestate;
 
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-	LIBSSH2_SESSION *session;
+	LIBSSH2_SESSION *session = NULL;
+	long prev_timeout = 0;
 #endif
 
 	if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
@@ -60,18 +77,16 @@ static ssize_t php_ssh2_channel_stream_write(php_stream *stream, const char *buf
 	libssh2_channel_set_blocking(abstract->channel, abstract->is_blocking);
 
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-	session = (LIBSSH2_SESSION *)zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
-
 	if (abstract->is_blocking) {
-		libssh2_session_set_timeout(session, abstract->timeout);
+		session = php_ssh2_channel_apply_timeout(abstract, &prev_timeout);
 	}
 #endif
 
 	writestate = libssh2_channel_write_ex(abstract->channel, abstract->streamid, buf, count);
 
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-	if (abstract->is_blocking) {
-		libssh2_session_set_timeout(session, 0);
+	if (session) {
+		libssh2_session_set_timeout(session, prev_timeout);
 	}
 #endif
 
@@ -96,7 +111,8 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 	ssize_t readstate;
 
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-	LIBSSH2_SESSION *session;
+	LIBSSH2_SESSION *session = NULL;
+	long prev_timeout = 0;
 #endif
 
 	if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
@@ -107,18 +123,16 @@ static ssize_t php_ssh2_channel_stream_read(php_stream *stream, char *buf, size_
 	libssh2_channel_set_blocking(abstract->channel, abstract->is_blocking);
 
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-	session = (LIBSSH2_SESSION *)zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
-
 	if (abstract->is_blocking) {
-		libssh2_session_set_timeout(session, abstract->timeout);
+		session = php_ssh2_channel_apply_timeout(abstract, &prev_timeout);
 	}
 #endif
 
 	readstate = libssh2_channel_read_ex(abstract->channel, abstract->streamid, buf, count);
 
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-	if (abstract->is_blocking) {
-		libssh2_session_set_timeout(session, 0);
+	if (session) {
+		libssh2_session_set_timeout(session, prev_timeout);
 	}
 #endif
 
@@ -145,34 +159,25 @@ static int php_ssh2_channel_stream_close(php_stream *stream, int close_handle)
 		if (abstract->refcount) {
 			efree(abstract->refcount);
 		}
+		if (php_ssh2_session_is_open(abstract->session_rsrc)) {
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-		/* Apply session timeout during channel close to prevent blocking
-		 * indefinitely when the remote command hasn't finished or the
-		 * connection has been lost. libssh2_channel_free() calls
-		 * libssh2_channel_close() internally which blocks waiting for
-		 * SSH_MSG_CHANNEL_CLOSE from the remote end. */
-		if (abstract->timeout > 0) {
 			LIBSSH2_SESSION *session;
-			session = (LIBSSH2_SESSION *)zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
-			if (session) {
-				libssh2_session_set_timeout(session, abstract->timeout);
-			}
-		}
-#endif
+			long prev_timeout = 0;
 
-    if (php_ssh2_session_is_open(abstract->session_rsrc)) {
+			/* Apply stream timeout during channel close to prevent blocking
+			 * indefinitely when the remote command hasn't finished or the
+			 * connection has been lost. libssh2_channel_free() calls
+			 * libssh2_channel_close() internally which blocks waiting for
+			 * SSH_MSG_CHANNEL_CLOSE from the remote end. */
+			session = php_ssh2_channel_apply_timeout(abstract, &prev_timeout);
+#endif
 			libssh2_channel_free(abstract->channel);
-		}
-
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-		if (abstract->timeout > 0) {
-			LIBSSH2_SESSION *session;
-			session = (LIBSSH2_SESSION *)zend_fetch_resource(abstract->session_rsrc, PHP_SSH2_SESSION_RES_NAME, le_ssh2_session);
 			if (session) {
-				libssh2_session_set_timeout(session, 0);
+				libssh2_session_set_timeout(session, prev_timeout);
 			}
-		}
 #endif
+		}
 		zend_list_delete(abstract->session_rsrc);
 	}
 	efree(abstract);
@@ -236,15 +241,16 @@ static int php_ssh2_channel_stream_set_option(php_stream *stream, int option, in
 			return PHP_STREAM_OPTION_RETURN_OK;
 
 		case PHP_STREAM_OPTION_READ_TIMEOUT:
-			ret = abstract->timeout;
 #ifdef PHP_SSH2_SESSION_TIMEOUT
-			struct timeval tv = *(struct timeval*)ptrparam;
-			abstract->timeout = tv.tv_sec * 1000 + (tv.tv_usec / 1000);
+			{
+				struct timeval tv = *(struct timeval*)ptrparam;
+				abstract->timeout = tv.tv_sec * 1000 + (tv.tv_usec / 1000);
+				return PHP_STREAM_OPTION_RETURN_OK;
+			}
 #else
 			php_error_docref(NULL, E_WARNING, "No support for ssh2 stream timeout. Please recompile with libssh2 >= 1.2.9");
+			return PHP_STREAM_OPTION_RETURN_ERR;
 #endif
-			return ret;
-			break;
 
 		case PHP_STREAM_OPTION_CHECK_LIVENESS:
 			if (!php_ssh2_session_is_open(abstract->session_rsrc)) {
