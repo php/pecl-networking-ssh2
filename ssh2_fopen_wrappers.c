@@ -274,6 +274,50 @@ php_stream_ops php_ssh2_channel_stream_ops = {
    * Magic Path Helper *
    ********************* */
 
+/* {{{ php_ssh2_parse_url
+ * Parse an ssh2.*:// URL, accepting a "Resource id #N" host
+ */
+php_url *php_ssh2_parse_url(const char *path)
+{
+	php_url *resource;
+	const char *h;
+	const char *path_in_original = strstr(path, "://");
+
+	path_in_original = path_in_original ? strchr(path_in_original + 3, '/') : NULL;
+
+	h = strstr(path, "Resource id #");
+	if (h && (!path_in_original || h < path_in_original)) {
+		/* Starting with 5.6.28, 7.0.13 need to be clean, else php_url_parse will fail */
+		char *tmp = estrdup(path);
+		const char *rest = h + sizeof("Resource id #") - 1;
+
+		memcpy(tmp + (h - path), rest, strlen(rest) + 1);
+		resource = php_url_parse(tmp);
+		efree(tmp);
+	} else {
+		resource = php_url_parse(path);
+	}
+	if (!resource || !resource->path) {
+		if (resource) {
+			php_url_free(resource);
+		}
+		return NULL;
+	}
+
+	/*
+	 * php_url_parse() strips ?query and #fragment from resource->path, but both can be part of a file name.
+	 * Copy the path from the original string instead, starting at the first '/' after the authority, which
+	 * can itself contain '#' ("Resource id #N").
+	 */
+	if (path_in_original && strpbrk(path_in_original, "#?")) {
+		zend_string_release(resource->path);
+		resource->path = zend_string_init(path_in_original, strlen(path_in_original), 0);
+	}
+
+	return resource;
+}
+/* }}} */
+
 /* {{{ php_ssh2_fopen_wrapper_parse_path
  * Parse an ssh2.*:// path
  */
@@ -286,25 +330,15 @@ php_url *php_ssh2_fopen_wrapper_parse_path(const char *path, char *type, php_str
 	php_url *resource;
 	zval *methods = NULL, *callbacks = NULL, zsession, *tmpzval;
 	zend_long resource_id;
-	char *h, *username = NULL, *password = NULL, *pubkey_file = NULL, *privkey_file = NULL;
+	char *username = NULL, *password = NULL, *pubkey_file = NULL, *privkey_file = NULL;
 	int username_len = 0, password_len = 0;
 
-	h = strstr(path, "Resource id #");
-	if (h) {
-		/* Starting with 5.6.28, 7.0.13 need to be clean, else php_url_parse will fail */
-		char *tmp = estrdup(path);
-
-		strncpy(tmp + (h-path), h + sizeof("Resource id #")-1, strlen(tmp)-sizeof("Resource id #"));
-		resource = php_url_parse(tmp);
-		efree(tmp);
-	} else {
-		resource = php_url_parse(path);
-	}
-	if (!resource || !resource->path) {
+	resource = php_ssh2_parse_url(path);
+	if (!resource) {
 		return NULL;
 	}
 
-	if (strncmp(SSH2_URL_STR(resource->scheme), "ssh2.", sizeof("ssh2.") - 1)) {
+	if (!resource->scheme || strncmp(SSH2_URL_STR(resource->scheme), "ssh2.", sizeof("ssh2.") - 1)) {
 		/* Not an ssh wrapper */
 		php_url_free(resource);
 		return NULL;
@@ -317,26 +351,8 @@ php_url *php_ssh2_fopen_wrapper_parse_path(const char *path, char *type, php_str
 	}
 
 	if (!resource->host) {
+		php_url_free(resource);
 		return NULL;
-	}
-
-	/*
-		Find resource->path in the original path string, then copy from that
-		position to the end. This preserves ?query and #fragment (e.g. filenames
-		containing '#') which php_url_parse() strips from resource->path.
-		Only search if # or ? is present, since a plain strstr() can otherwise
-		match resource->path against the "://" scheme separator (e.g. a root
-		path of "/" matching inside "ssh2.sftp://<id>/").
-	*/
-	{
-	const char *path_in_original = NULL;
-	if (strpbrk(path, "#?") != NULL) {
-		path_in_original = strstr(path, ZSTR_VAL(resource->path));
-	}
-	if (path_in_original) {
-		zend_string_release(resource->path);
-		resource->path = zend_string_init(path_in_original, strlen(path_in_original), 0);
-	}
 	}
 
 	/* Look for a resource ID to reuse a session */

@@ -74,7 +74,10 @@
                 <file role="test" name="ssh2_sensitive_auth_parameters.phpt"/>
                 <file role="test" name="ssh2_sftp_001.phpt"/>
                 <file role="test" name="ssh2_sftp_002.phpt"/>
+                <file role="test" name="ssh2_sftp_rename_destination.phpt"/>
+                <file role="test" name="ssh2_sftp_rename_hostname.phpt"/>
                 <file role="test" name="ssh2_sftp_stream_semantics.phpt"/>
+                <file role="test" name="ssh2_sftp_url_parse_leak.phpt"/>
                 <file role="test" name="ssh2_sftp_wrapper_auth_failure.phpt"/>
                 <file role="test" name="ssh2_sftp_wrapper_release.phpt"/>
                 <file role="test" name="ssh2_sftp_wrapper_session_ownership.phpt"/>
