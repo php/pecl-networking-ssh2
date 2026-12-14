@@ -69,6 +69,8 @@
                 <file role="test" name="ssh2_keepalive.phpt"/>
                 <file role="test" name="ssh2_poll.phpt"/>
                 <file role="test" name="ssh2_resource_lifetime.phpt"/>
+                <file role="test" name="ssh2_scp_mtime.phpt"/>
+                <file role="test" name="ssh2_scp_remote_exit.phpt"/>
                 <file role="test" name="ssh2_send_eof.phpt"/>
                 <file role="test" name="ssh2_send_signal.phpt"/>
                 <file role="test" name="ssh2_sensitive_auth_parameters.phpt"/>
