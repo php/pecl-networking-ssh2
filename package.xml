@@ -74,6 +74,8 @@
                 <file role="test" name="ssh2_sensitive_auth_parameters.phpt"/>
                 <file role="test" name="ssh2_sftp_001.phpt"/>
                 <file role="test" name="ssh2_sftp_002.phpt"/>
+                <file role="test" name="ssh2_sftp_read_then_write.phpt"/>
+                <file role="test" name="ssh2_sftp_seek.phpt"/>
                 <file role="test" name="ssh2_sftp_stream_semantics.phpt"/>
                 <file role="test" name="ssh2_sftp_wrapper_auth_failure.phpt"/>
                 <file role="test" name="ssh2_sftp_wrapper_release.phpt"/>
