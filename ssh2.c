@@ -768,7 +768,16 @@ PHP_FUNCTION(ssh2_auth_password)
 
 	userauthlist = libssh2_userauth_list(session, username->val, username->len);
 
-	if (userauthlist != NULL) {
+	if (userauthlist == NULL) {
+		/* NULL means either "none" authentication succeeded or the request failed */
+		if (libssh2_userauth_authenticated(session)) {
+			RETURN_TRUE;
+		}
+		php_error_docref(NULL, E_WARNING, "Unable to retrieve authentication methods for %s", username->val);
+		RETURN_FALSE;
+	}
+
+	{
 		if (strstr(userauthlist, "keyboard-interactive") != NULL) {
 			data = *(php_ssh2_session_data**)libssh2_session_abstract(session);
 			data->kbd_password = password->val;
